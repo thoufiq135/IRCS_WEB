@@ -1,12 +1,20 @@
 
 import React, { useState } from "react";
 
-const API_BASE = "https://ircshrmbackend.stackenzo.com";
-
+//const API_BASE = "https://ircshrmbackend.stackenzo.com";
+const API_BASE = "http://localhost:3002";
 const IN_API = `${API_BASE}/api/fill/in-timeCCTV`;
 
-// Verify this endpoint against your backend OUT route.
+// Verify this against your actual backend OUT route.
 const OUT_API = `${API_BASE}/api/fill/in-timeCCTV`;
+
+// Roster APIs
+const ROSTER_API = `${API_BASE}/api/fill`;
+const UPDATE_ROSTER_API = `${ROSTER_API}/roster/update`;
+
+// Master shifts API
+// Assumes your shifts router is mounted at /api/shifts.
+const SHIFTS_API = `${API_BASE}/api/hr/get/master?type=shifts`;
 
 const DEFAULT_CAMERA_ID =
   "58c80ba6-cfce-4aad-8c39-756d565ad08d";
@@ -35,7 +43,6 @@ const toIndiaISO = (value) => {
 
 // ==========================================
 // SAFE VALUE FORMATTER
-// Prevents React object rendering errors
 // ==========================================
 
 const formatValue = (value) => {
@@ -44,7 +51,6 @@ const formatValue = (value) => {
   }
 
   if (typeof value === "object") {
-    // Duration object
     if (
       "hours" in value ||
       "minutes" in value ||
@@ -53,7 +59,6 @@ const formatValue = (value) => {
       const hours = Number(value.hours || 0);
       const minutes = Number(value.minutes || 0);
       const seconds = Number(value.seconds || 0);
-
       const milliseconds = Number(value.milliseconds || 0);
 
       const totalSeconds =
@@ -75,14 +80,12 @@ const formatValue = (value) => {
       );
     }
 
-    // Date object
     if (value instanceof Date) {
       return Number.isNaN(value.getTime())
         ? "—"
         : value.toLocaleString("en-IN");
     }
 
-    // Other objects
     try {
       return JSON.stringify(value);
     } catch {
@@ -108,10 +111,7 @@ async function readApiResponse(response) {
     result = { message: text };
   }
 
-  if (
-    !response.ok ||
-    result.success === false
-  ) {
+  if (!response.ok || result.success === false) {
     let message =
       result.message ||
       result.error ||
@@ -204,9 +204,7 @@ function AttendanceCard({
 }) {
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-
       <div className="flex justify-between items-center mb-5">
-
         <h3 className="font-semibold">
           {title}
         </h3>
@@ -220,7 +218,6 @@ function AttendanceCard({
         >
           {marked ? "Recorded" : "Missing"}
         </span>
-
       </div>
 
       <p className="text-xs text-slate-400 mb-2">
@@ -242,7 +239,6 @@ function AttendanceCard({
           CCTV: {formatValue(camera)}
         </p>
       )}
-
     </div>
   );
 }
@@ -252,7 +248,6 @@ function AttendanceCard({
 // ==========================================
 
 export default function ManualCCTVAttendance() {
-
   const [employeeCode, setEmployeeCode] = useState("");
 
   const [date, setDate] = useState(today());
@@ -265,9 +260,7 @@ export default function ManualCCTVAttendance() {
     currentDateTime(18)
   );
 
-  const [cameraId, setCameraId] = useState(
-    DEFAULT_CAMERA_ID
-  );
+  const [cameraId, setCameraId] = useState(DEFAULT_CAMERA_ID);
 
   const [data, setData] = useState(null);
 
@@ -280,11 +273,202 @@ export default function ManualCCTVAttendance() {
   const [success, setSuccess] = useState("");
 
   // ========================================
+  // ROSTER STATES
+  // ========================================
+
+  const [roster, setRoster] = useState([]);
+
+  const [availableShifts, setAvailableShifts] = useState([]);
+
+  const [rosterDrafts, setRosterDrafts] = useState({});
+
+  const [rosterLoading, setRosterLoading] = useState(false);
+
+  const [savingRosterDate, setSavingRosterDate] = useState("");
+
+  const [rosterError, setRosterError] = useState("");
+
+  const [rosterSuccess, setRosterSuccess] = useState("");
+
+  // ========================================
+  // NORMALIZE ROSTER RESPONSE
+  // ========================================
+
+  const extractRosterRows = (result) => {
+    const possibleRows = [
+      result?.data?.roster,
+      result?.roster,
+      result?.data?.schedule,
+      result?.schedule,
+      result?.data?.rows,
+      result?.rows,
+      Array.isArray(result?.data) ? result.data : null,
+    ];
+
+    return possibleRows.find(Array.isArray) || [];
+  };
+
+  // ========================================
+  // FETCH EMPLOYEE ROSTER AND ALL SHIFTS
+  // ========================================
+
+  const fetchRosterAndShifts = async (code) => {
+    if (!code?.trim()) return;
+
+    setRosterLoading(true);
+    setRosterError("");
+    setRosterSuccess("");
+
+    try {
+      const encodedCode = encodeURIComponent(code.trim());
+
+      const [rosterResponse, shiftsResponse] = await Promise.all([
+        fetch(
+          `${ROSTER_API}/current-month/${encodedCode}`,
+          {
+            method: "GET",
+            headers: {
+              Accept: "application/json",
+            },
+          }
+        ),
+
+        fetch(SHIFTS_API, {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+          },
+        }),
+      ]);
+
+      const [rosterResult, shiftsResult] = await Promise.all([
+        readApiResponse(rosterResponse),
+        readApiResponse(shiftsResponse),
+      ]);
+
+      const rosterRows = extractRosterRows(rosterResult);
+
+      const shiftRows = Array.isArray(shiftsResult.data)
+        ? shiftsResult.data
+        : [];
+
+      setRoster(rosterRows);
+
+      setAvailableShifts(shiftRows);
+
+      // Initialize editable values from backend roster.
+      const drafts = {};
+
+      rosterRows.forEach((item) => {
+        const rosterDate = String(item.roster_date || "").slice(0, 10);
+
+        if (rosterDate) {
+          drafts[rosterDate] = item.shift_id || "";
+        }
+      });
+
+      setRosterDrafts(drafts);
+    } catch (err) {
+      console.error("ROSTER FETCH ERROR:", err);
+
+      setRoster([]);
+      setAvailableShifts([]);
+      setRosterDrafts({});
+
+      setRosterError(
+        err.message || "Unable to fetch roster and available shifts."
+      );
+    } finally {
+      setRosterLoading(false);
+    }
+  };
+
+  // ========================================
+  // CHANGE LOCAL ROSTER SELECTION
+  // ========================================
+
+  const handleRosterDraftChange = (rosterDate, shiftId) => {
+    setRosterDrafts((previous) => ({
+      ...previous,
+      [rosterDate]: shiftId,
+    }));
+
+    setRosterError("");
+    setRosterSuccess("");
+  };
+
+  // ========================================
+  // UPDATE ONE ROSTER DATE
+  // ========================================
+
+  const updateRosterShift = async (rosterDate) => {
+    if (!data?.employee?.employee_code) {
+      setRosterError("Fetch employee details first.");
+      return;
+    }
+
+    const shiftId = rosterDrafts[rosterDate] || null;
+
+    const selectedShift = availableShifts.find(
+      (shift) => shift.id === shiftId
+    );
+
+    const shiftLabel = shiftId
+      ? selectedShift?.name || "Selected Shift"
+      : "Weekly Off";
+
+    const confirmed = window.confirm(
+      `Confirm roster update?\n\n` +
+      `Employee: ${data.employee.employee_code}\n` +
+      `Date: ${rosterDate}\n` +
+      `Shift: ${shiftLabel}`
+    );
+
+    if (!confirmed) return;
+
+    setSavingRosterDate(rosterDate);
+    setRosterError("");
+    setRosterSuccess("");
+
+    try {
+      const response = await fetch(UPDATE_ROSTER_API, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          employee_code: data.employee.employee_code,
+          roster_date: rosterDate,
+          shift_id: shiftId,
+        }),
+      });
+
+      const result = await readApiResponse(response);
+
+      setRosterSuccess(
+        result.message || `Roster updated for ${rosterDate}.`
+      );
+
+      // Refresh roster after successful update.
+      await fetchRosterAndShifts(data.employee.employee_code);
+    } catch (err) {
+      console.error("ROSTER UPDATE ERROR:", err);
+      console.error("ROSTER UPDATE DETAILS:", err.details || err);
+
+      setRosterError(
+        err.message || "Unable to update employee roster."
+      );
+    } finally {
+      setSavingRosterDate("");
+    }
+  };
+
+  // ========================================
   // FETCH EMPLOYEE AND ATTENDANCE
   // ========================================
 
   const fetchAttendance = async (options = {}) => {
-
     const {
       silent = false,
       preserveMessages = false,
@@ -310,7 +494,6 @@ export default function ManualCCTVAttendance() {
     }
 
     try {
-
       const url =
         `${API_BASE}/api/fill/manual-attendance/` +
         `${encodeURIComponent(employeeCode.trim())}` +
@@ -333,13 +516,18 @@ export default function ManualCCTVAttendance() {
 
       setData(result);
 
+      // Fetch roster and available shifts.
+      // Roster errors do not invalidate attendance data.
+      fetchRosterAndShifts(result.employee.employee_code);
+
       return true;
-
     } catch (err) {
-
       console.error("ATTENDANCE FETCH ERROR:", err);
 
       setData(null);
+      setRoster([]);
+      setAvailableShifts([]);
+      setRosterDrafts({});
 
       if (err instanceof TypeError) {
         setError(
@@ -352,13 +540,10 @@ export default function ManualCCTVAttendance() {
       }
 
       return false;
-
     } finally {
-
       if (!silent) {
         setLoading(false);
       }
-
     }
   };
 
@@ -367,7 +552,6 @@ export default function ManualCCTVAttendance() {
   // ========================================
 
   const markAttendance = async (type) => {
-
     if (!data?.employee) {
       setError("Please fetch employee details first.");
       return;
@@ -385,7 +569,6 @@ export default function ManualCCTVAttendance() {
       : data.available_actions?.can_mark_out;
 
     if (!allowed) {
-
       setError(
         isIn
           ? "IN attendance cannot be marked. It may already exist or the employee is inactive."
@@ -404,7 +587,6 @@ export default function ManualCCTVAttendance() {
       return;
     }
 
-    // Validate datetime-local value
     const selectedDate = selectedDateTime.slice(0, 10);
     const selectedTime = selectedDateTime.slice(11, 16);
 
@@ -436,9 +618,7 @@ export default function ManualCCTVAttendance() {
 
     const timestamp = toIndiaISO(selectedDateTime);
 
-    // Warn if marking for a different lookup date.
     if (selectedDate !== date) {
-
       const proceed = window.confirm(
         `Lookup date: ${date}\nSelected ${type} date: ${selectedDate}\n\nThe selected date differs from the fetched attendance date. Continue?`
       );
@@ -471,7 +651,6 @@ export default function ManualCCTVAttendance() {
     setSuccess("");
 
     try {
-
       console.log(`${type} ATTENDANCE REQUEST:`, payload);
 
       const response = await fetch(endpoint, {
@@ -487,8 +666,6 @@ export default function ManualCCTVAttendance() {
 
       console.log(`${type} ATTENDANCE RESPONSE:`, result);
 
-      // Refresh lookup after successful marking.
-      // Keep success message while refreshing.
       const successMessage =
         result.message ||
         `${type} attendance marked successfully.`;
@@ -505,31 +682,21 @@ export default function ManualCCTVAttendance() {
           `${successMessage} However, refreshing attendance failed. Please fetch again.`
         );
       }
-
     } catch (err) {
-
       console.error(`${type} ATTENDANCE ERROR:`, err);
       console.error("ERROR DETAILS:", err.details || err);
 
       if (err instanceof TypeError) {
-
         setError(
           "Network error. Unable to reach attendance backend. Check internet, server and CORS."
         );
-
       } else {
-
         setError(
-          err.message ||
-          `Failed to mark ${type} attendance.`
+          err.message || `Failed to mark ${type} attendance.`
         );
-
       }
-
     } finally {
-
       setMarking("");
-
     }
   };
 
@@ -548,39 +715,31 @@ export default function ManualCCTVAttendance() {
   // ========================================
 
   return (
-
     <div className="min-h-screen bg-slate-950 text-white p-4 md:p-8">
-
       <div className="max-w-6xl mx-auto">
 
         {/* HEADER */}
 
         <div className="mb-8">
-
           <h1 className="text-3xl font-bold">
             Manual CCTV Attendance
           </h1>
 
           <p className="text-slate-400 mt-2">
-            Fetch employee details and manually record missing
-            CCTV IN / OUT attendance.
+            Fetch employee details, manage monthly roster and
+            manually record missing CCTV IN / OUT attendance.
           </p>
-
         </div>
 
-        {/* ERROR MESSAGE */}
+        {/* ATTENDANCE ERROR */}
 
         {error && (
-
           <div
             role="alert"
             className="bg-red-950/70 border border-red-700 rounded-xl p-4 mb-5"
           >
-
             <div className="flex justify-between gap-3">
-
               <div>
-
                 <p className="font-semibold text-red-300">
                   Attendance Error
                 </p>
@@ -588,7 +747,6 @@ export default function ManualCCTVAttendance() {
                 <p className="text-sm text-red-200 mt-2 whitespace-pre-wrap break-words">
                   {error}
                 </p>
-
               </div>
 
               <button
@@ -597,22 +755,17 @@ export default function ManualCCTVAttendance() {
               >
                 ✕
               </button>
-
             </div>
-
           </div>
-
         )}
 
-        {/* SUCCESS MESSAGE */}
+        {/* ATTENDANCE SUCCESS */}
 
         {success && (
-
           <div
             role="status"
             className="bg-emerald-950/70 border border-emerald-700 rounded-xl p-4 mb-5"
           >
-
             <p className="font-semibold text-emerald-300">
               Success
             </p>
@@ -620,23 +773,18 @@ export default function ManualCCTVAttendance() {
             <p className="text-sm text-emerald-200 mt-2">
               {success}
             </p>
-
           </div>
-
         )}
 
         {/* EMPLOYEE SEARCH */}
 
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 md:p-6 mb-6">
-
           <h2 className="font-semibold text-lg mb-5">
             Employee Lookup
           </h2>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-
             <div>
-
               <label className="text-sm text-slate-400 block mb-2">
                 Employee Code
               </label>
@@ -650,11 +798,9 @@ export default function ManualCCTVAttendance() {
                 placeholder="IRCSCH/227"
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-3 outline-none focus:border-blue-500"
               />
-
             </div>
 
             <div>
-
               <label className="text-sm text-slate-400 block mb-2">
                 Attendance Lookup Date
               </label>
@@ -665,16 +811,19 @@ export default function ManualCCTVAttendance() {
                 onChange={(e) => {
                   setDate(e.target.value);
                   setData(null);
+                  setRoster([]);
+                  setAvailableShifts([]);
+                  setRosterDrafts({});
                   setError("");
                   setSuccess("");
+                  setRosterError("");
+                  setRosterSuccess("");
                 }}
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-3 outline-none"
               />
-
             </div>
 
             <div className="flex items-end">
-
               <button
                 onClick={() => fetchAttendance()}
                 disabled={loading || marking !== ""}
@@ -682,25 +831,17 @@ export default function ManualCCTVAttendance() {
               >
                 {loading ? "Fetching..." : "Fetch Attendance"}
               </button>
-
             </div>
-
           </div>
-
         </div>
 
         {/* EMPLOYEE DETAILS */}
 
         {employee && (
-
           <>
-
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 md:p-6 mb-6">
-
               <div className="flex justify-between flex-wrap gap-4">
-
                 <div>
-
                   <p className="text-sm text-slate-400">
                     Employee
                   </p>
@@ -712,7 +853,6 @@ export default function ManualCCTVAttendance() {
                   <p className="text-blue-400 mt-1">
                     {formatValue(employee.employee_code)}
                   </p>
-
                 </div>
 
                 <span
@@ -724,31 +864,23 @@ export default function ManualCCTVAttendance() {
                 >
                   {employee.active ? "Active" : "Inactive"}
                 </span>
-
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 mt-7">
-
                 <Detail label="Email" value={employee.email} />
-
                 <Detail label="Mobile" value={employee.mobile} />
-
                 <Detail label="Designation" value={employee.designation} />
-
                 <Detail label="Department ID" value={employee.department_id} />
-
               </div>
 
-              {/* SHIFT */}
+              {/* CURRENT ASSIGNED SHIFT */}
 
               <div className="border-t border-slate-800 mt-6 pt-5">
-
                 <h3 className="font-semibold mb-4">
                   Assigned Shift
                 </h3>
 
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-
                   <Detail label="Shift" value={shift?.name} />
 
                   <Detail label="Start Time" value={shift?.start_time} />
@@ -774,17 +906,232 @@ export default function ManualCCTVAttendance() {
                           : "No"
                     }
                   />
+                </div>
+              </div>
+            </div>
 
+            {/* ========================================
+                MONTHLY ROSTER MANAGEMENT
+            ======================================== */}
+
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 md:p-6 mb-6">
+
+              <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
+                <div>
+                  <h2 className="text-lg font-semibold">
+                    Monthly Roster Management
+                  </h2>
+
+                  <p className="text-sm text-slate-400 mt-1">
+                    View and update the employee's assigned shifts.
+                  </p>
                 </div>
 
+                <button
+                  onClick={() =>
+                    fetchRosterAndShifts(employee.employee_code)
+                  }
+                  disabled={rosterLoading || savingRosterDate !== ""}
+                  className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 px-4 py-2 rounded-lg text-sm font-semibold"
+                >
+                  {rosterLoading ? "Refreshing..." : "Refresh Roster"}
+                </button>
               </div>
 
+              {/* ROSTER ERROR */}
+
+              {rosterError && (
+                <div className="bg-red-950/60 border border-red-800 text-red-300 rounded-lg p-3 mb-4 text-sm">
+                  {rosterError}
+                </div>
+              )}
+
+              {/* ROSTER SUCCESS */}
+
+              {rosterSuccess && (
+                <div className="bg-emerald-950/60 border border-emerald-800 text-emerald-300 rounded-lg p-3 mb-4 text-sm">
+                  {rosterSuccess}
+                </div>
+              )}
+
+              {/* ROSTER LOADING */}
+
+              {rosterLoading ? (
+                <div className="text-center py-8 text-slate-400">
+                  Loading employee roster and available shifts...
+                </div>
+              ) : roster.length === 0 ? (
+                <div className="text-center py-8 text-slate-400">
+                  No roster entries found for this employee in the current month.
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-4 mb-5 text-xs text-slate-400">
+                    <span>
+                      Available shifts: {availableShifts.length}
+                    </span>
+
+                    <span>
+                      Roster days: {roster.length}
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm min-w-[750px]">
+                      <thead>
+                        <tr className="text-left text-slate-400 border-b border-slate-700">
+                          <th className="py-3 px-3">Date</th>
+                          <th className="py-3 px-3">Day</th>
+                          <th className="py-3 px-3">Current Shift</th>
+                          <th className="py-3 px-3">Update Shift</th>
+                          <th className="py-3 px-3">Action</th>
+                        </tr>
+                      </thead>
+
+                      <tbody>
+                        {roster.map((item, index) => {
+                          const rosterDate = String(
+                            item.roster_date || ""
+                          ).slice(0, 10);
+
+                          const currentShiftId = item.shift_id || "";
+
+                          const currentShift = availableShifts.find(
+                            (shiftItem) =>
+                              shiftItem.id === currentShiftId
+                          );
+
+                          const selectedShiftId =
+                            rosterDrafts[rosterDate] ?? currentShiftId;
+
+                          const dateObject = new Date(
+                            `${rosterDate}T00:00:00`
+                          );
+
+                          const dayName = Number.isNaN(dateObject.getTime())
+                            ? "—"
+                            : dateObject.toLocaleDateString("en-IN", {
+                                weekday: "long",
+                              });
+
+                          const currentShiftName =
+                            item.shift_name ||
+                            item.name ||
+                            currentShift?.name;
+
+                          const currentStartTime =
+                            item.start_time ||
+                            currentShift?.start_time;
+
+                          const currentEndTime =
+                            item.end_time ||
+                            currentShift?.end_time;
+
+                          const isWeeklyOff = !currentShiftId;
+
+                          const hasChanged =
+                            String(selectedShiftId || "") !==
+                            String(currentShiftId || "");
+
+                          return (
+                            <tr
+                              key={item.id || rosterDate || index}
+                              className="border-b border-slate-800 hover:bg-slate-800/50"
+                            >
+                              <td className="py-3 px-3 font-medium">
+                                {rosterDate}
+                              </td>
+
+                              <td className="py-3 px-3 text-slate-400">
+                                {dayName}
+                              </td>
+
+                              <td className="py-3 px-3">
+                                {isWeeklyOff ? (
+                                  <span className="text-amber-400 font-medium">
+                                    Weekly Off
+                                  </span>
+                                ) : (
+                                  <div>
+                                    <p className="font-medium">
+                                      {formatValue(currentShiftName)}
+                                    </p>
+
+                                    <p className="text-xs text-slate-500 mt-1">
+                                      {formatValue(currentStartTime)}
+                                      {" - "}
+                                      {formatValue(currentEndTime)}
+                                    </p>
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-3">
+                                <select
+                                  value={selectedShiftId}
+                                  onChange={(e) =>
+                                    handleRosterDraftChange(
+                                      rosterDate,
+                                      e.target.value
+                                    )
+                                  }
+                                  disabled={savingRosterDate !== ""}
+                                  className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 w-full outline-none focus:border-blue-500 disabled:opacity-50"
+                                >
+                                  <option value="">
+                                    Weekly Off
+                                  </option>
+
+                                  {availableShifts.map((shiftItem) => (
+                                    <option
+                                      key={shiftItem.id}
+                                      value={shiftItem.id}
+                                    >
+                                      {shiftItem.name} (
+                                      {formatValue(shiftItem.start_time)}
+                                      {" - "}
+                                      {formatValue(shiftItem.end_time)}
+                                      )
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+
+                              <td className="py-3 px-3">
+                                <button
+                                  onClick={() =>
+                                    updateRosterShift(rosterDate)
+                                  }
+                                  disabled={
+                                    savingRosterDate !== "" ||
+                                    !hasChanged
+                                  }
+                                  className="bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-500 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap"
+                                >
+                                  {savingRosterDate === rosterDate
+                                    ? "Saving..."
+                                    : "Save"}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="mt-4 text-xs text-slate-500">
+                    Select a shift to change the roster for that date.
+                    Select Weekly Off to save a null shift_id.
+                    Click Save to submit the change.
+                  </div>
+                </>
+              )}
             </div>
 
             {/* ATTENDANCE CARDS */}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-6">
-
               <AttendanceCard
                 title="IN Attendance"
                 marked={Boolean(attendance?.in_time)}
@@ -799,13 +1146,11 @@ export default function ManualCCTVAttendance() {
                 time={formatDateTime(attendance?.out_time)}
                 camera={attendance?.cctv_out}
               />
-
             </div>
 
             {/* ATTENDANCE STATUS */}
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 mb-6">
-
               <h3 className="font-semibold mb-2">
                 Attendance Status
               </h3>
@@ -819,28 +1164,22 @@ export default function ManualCCTVAttendance() {
               </p>
 
               {status?.is_waiting_for_approval && (
-
                 <p className="text-amber-400 mt-3 text-sm">
                   Pending approval request exists.
                 </p>
-
               )}
 
               {attendance?.total_hours_worked != null && (
-
                 <p className="text-slate-400 text-sm mt-3">
                   Total hours worked:{" "}
                   {formatValue(attendance.total_hours_worked)}
                 </p>
-
               )}
-
             </div>
 
             {/* MANUAL ATTENDANCE ENTRY */}
 
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 md:p-6">
-
               <h2 className="text-lg font-semibold mb-2">
                 Manual Attendance Entry
               </h2>
@@ -857,7 +1196,6 @@ export default function ManualCCTVAttendance() {
                 {/* IN */}
 
                 <div className="bg-slate-800/70 rounded-xl p-4">
-
                   <label className="block text-emerald-400 font-semibold mb-3">
                     IN Date & Time
                   </label>
@@ -874,19 +1212,15 @@ export default function ManualCCTVAttendance() {
                   </p>
 
                   {attendance?.in_time && (
-
                     <p className="text-xs text-emerald-400 mt-3">
                       IN already recorded.
                     </p>
-
                   )}
-
                 </div>
 
                 {/* OUT */}
 
                 <div className="bg-slate-800/70 rounded-xl p-4">
-
                   <label className="block text-orange-400 font-semibold mb-3">
                     OUT Date & Time
                   </label>
@@ -903,21 +1237,16 @@ export default function ManualCCTVAttendance() {
                   </p>
 
                   {attendance?.out_time && (
-
                     <p className="text-xs text-emerald-400 mt-3">
                       OUT already recorded.
                     </p>
-
                   )}
-
                 </div>
-
               </div>
 
               {/* CAMERA ID */}
 
               <div className="mt-5">
-
                 <label className="block text-sm text-slate-400 mb-2">
                   Camera ID
                 </label>
@@ -928,13 +1257,11 @@ export default function ManualCCTVAttendance() {
                   placeholder="Enter camera UUID"
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-3 outline-none focus:border-blue-500"
                 />
-
               </div>
 
               {/* ACTION BUTTONS */}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-6">
-
                 <button
                   onClick={() => markAttendance("IN")}
                   disabled={
@@ -944,9 +1271,7 @@ export default function ManualCCTVAttendance() {
                   }
                   className="bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-500 rounded-xl py-4 font-bold transition"
                 >
-                  {marking === "IN"
-                    ? "Marking IN..."
-                    : "Mark IN"}
+                  {marking === "IN" ? "Marking IN..." : "Mark IN"}
                 </button>
 
                 <button
@@ -958,41 +1283,31 @@ export default function ManualCCTVAttendance() {
                   }
                   className="bg-orange-600 hover:bg-orange-500 disabled:bg-slate-700 disabled:text-slate-500 rounded-xl py-4 font-bold transition"
                 >
-                  {marking === "OUT"
-                    ? "Marking OUT..."
-                    : "Mark OUT"}
+                  {marking === "OUT" ? "Marking OUT..." : "Mark OUT"}
                 </button>
-
               </div>
 
               <p className="text-xs text-slate-500 mt-4">
                 IN and OUT buttons are enabled according to the
                 backend available_actions response.
               </p>
-
             </div>
 
             {/* APPROVAL REQUESTS */}
 
             {data.requests?.length > 0 && (
-
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 mt-6">
-
                 <h3 className="font-semibold mb-4">
                   Attendance Requests
                 </h3>
 
                 <div className="space-y-3">
-
                   {data.requests.map((request, index) => (
-
                     <div
                       key={request.id || index}
                       className="bg-slate-800 rounded-lg p-4"
                     >
-
                       <div className="flex justify-between flex-wrap gap-2">
-
                         <p className="font-medium">
                           {formatValue(request.request_type)}
                         </p>
@@ -1000,7 +1315,6 @@ export default function ManualCCTVAttendance() {
                         <span className="text-sm text-amber-400">
                           {formatValue(request.status)}
                         </span>
-
                       </div>
 
                       <p className="text-sm text-slate-400 mt-2">
@@ -1014,24 +1328,14 @@ export default function ManualCCTVAttendance() {
                       <p className="text-sm text-slate-400 mt-1">
                         Approved At: {formatDateTime(request.approved_at)}
                       </p>
-
                     </div>
-
                   ))}
-
                 </div>
-
               </div>
-
             )}
-
           </>
-
         )}
-
       </div>
-
     </div>
-
   );
 }
