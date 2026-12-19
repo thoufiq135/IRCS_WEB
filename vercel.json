@@ -1,8 +1,9 @@
+
 {
   "rewrites": [
     {
-      "source": "/api/:path*",
-      "destination": "https://ircs-api.stackenzo.com/api/:path*"
+      "source": "/(.*)",
+      "destination": "/index.html"
     }
   ]
 }
